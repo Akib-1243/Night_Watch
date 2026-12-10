@@ -217,6 +217,10 @@ export async function callLlm(
 
   try {
     const userPrompt = buildUserPrompt(text, variant, candidates);
+    if (useGemini()) {
+      return await callGemini(userPrompt, controller.signal);
+    }
+
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       'anthropic-version': '2023-06-01',
@@ -252,6 +256,47 @@ export async function callLlm(
   } finally {
     clearTimeout(timer);
   }
+}
+
+function useGemini(): boolean {
+  return config.compilerProvider === 'gemini' ||
+    (config.compilerProvider === 'auto' && config.geminiApiKey.length > 0);
+}
+
+async function callGemini(userPrompt: string, signal: AbortSignal): Promise<unknown | null> {
+  if (!config.geminiApiKey) return null;
+
+  const response = await fetch(
+    `${config.geminiBaseUrl}/models/${encodeURIComponent(config.compilerModel)}:generateContent`,
+    {
+      method: 'POST',
+      signal,
+      headers: {
+        'content-type': 'application/json',
+        'x-goog-api-key': config.geminiApiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt() }] },
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 2000,
+          responseMimeType: 'application/json',
+        },
+      }),
+    },
+  );
+  if (!response.ok) return null;
+
+  const payload = (await response.json()) as {
+    candidates?: {
+      content?: { parts?: { text?: string }[] };
+    }[];
+  };
+  const text = payload.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text ?? '')
+    .join('');
+  return text ? parseJsonBlock(text) : null;
 }
 
 function buildUserPrompt(

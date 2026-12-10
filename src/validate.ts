@@ -121,18 +121,49 @@ function validateCustomer(value: unknown): { ok: true; value: Record<string, unk
  */
 function validateCounterparty(
   value: unknown,
-): { ok: true; value: Record<string, unknown> } | { ok: false } {
-  if (!isPlainObject(value)) return { ok: false };
+): { ok: true; value: Record<string, unknown> } | { ok: false; error: 'MISSING_FIELD' | 'INVALID_FIELD' } {
+  if (!isPlainObject(value)) return { ok: false, error: 'INVALID_FIELD' };
   const accountId = requiredString(value, 'account_id');
-  if (accountId.ok !== true) return { ok: false };
+  if (accountId.ok !== true) {
+    return {
+      ok: false,
+      error:
+        !Object.prototype.hasOwnProperty.call(value, 'account_id') || value['account_id'] === null
+          ? 'MISSING_FIELD'
+          : 'INVALID_FIELD',
+    };
+  }
   const bank = requiredString(value, 'bank');
-  if (bank.ok !== true) return { ok: false };
+  if (bank.ok !== true) {
+    return {
+      ok: false,
+      error:
+        !Object.prototype.hasOwnProperty.call(value, 'bank') || value['bank'] === null
+          ? 'MISSING_FIELD'
+          : 'INVALID_FIELD',
+    };
+  }
   const name = requiredString(value, 'name');
-  if (name.ok !== true) return { ok: false };
-  if (!Object.prototype.hasOwnProperty.call(value, 'first_seen')) return { ok: false };
+  if (name.ok !== true) {
+    return {
+      ok: false,
+      error:
+        !Object.prototype.hasOwnProperty.call(value, 'name') || value['name'] === null
+          ? 'MISSING_FIELD'
+          : 'INVALID_FIELD',
+    };
+  }
+  // The key itself must exist; its value may be null.
+  if (!Object.prototype.hasOwnProperty.call(value, 'first_seen')) {
+    return { ok: false, error: 'MISSING_FIELD' };
+  }
   const firstSeen = value['first_seen'];
-  if (firstSeen !== null && typeof firstSeen !== 'string') return { ok: false };
-  if (typeof firstSeen === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(firstSeen)) return { ok: false };
+  if (firstSeen !== null && typeof firstSeen !== 'string') {
+    return { ok: false, error: 'INVALID_FIELD' };
+  }
+  if (typeof firstSeen === 'string' && !/^\d{4}-\d{2}-\d{2}$/.test(firstSeen)) {
+    return { ok: false, error: 'INVALID_FIELD' };
+  }
   return { ok: true, value };
 }
 
@@ -353,8 +384,7 @@ export function validateEvent(body: unknown): ValidationResult {
       if (geo.ok !== true) return classifyBlockError(body, 'geo');
       event.geo = geo.value;
       const counterparty = validateCounterparty(body['counterparty']);
-      if (counterparty.ok !== true) return classifyBlockError(body, 'counterparty');
-      event.counterparty = counterparty.value as never;
+      if (counterparty.ok !== true) return fail(counterparty.error);      event.counterparty = counterparty.value as never;
       if (Object.prototype.hasOwnProperty.call(body, 'memo')) {
         const memo = body['memo'];
         if (memo !== null && typeof memo !== 'string') return fail('INVALID_FIELD');

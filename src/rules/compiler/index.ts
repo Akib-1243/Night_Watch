@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Rule compiler orchestrator (doc 03 §5).
  *
  * Order:
@@ -103,11 +103,15 @@ export async function compileRuleset(input: RulesetInput): Promise<CompiledRules
       ALLOW,
     );
     if (validated) return validated;
+
+    // The rule could not be compiled. It must never match - but it must also
+    // not leak a placeholder fact into the `facts` output (doc 01 §4), so it
+    // gets a condition that can never be true.
     return {
       id: meta.id,
       priority: meta.priority,
       enabled: meta.enabled,
-      when: { fact: '__uncompiled', op: 'eq' as const, value: true },
+      when: { fact: '__never_matches__', op: 'eq' as const, value: true },
       then: { decision: 'APPROVE' as const, reason: 'NONE' as const, freeze: false },
       stop: false,
     };
@@ -151,7 +155,7 @@ async function compileOneRule(text: string, id: string): Promise<OneRuleResult> 
     const fallback = deterministicCompile(text);
     const validated = validateCond(fallback.when, ALLOW);
     return {
-      when: validated ?? { fact: '__uncompiled', op: 'eq', value: true },
+      when: validated ?? { fact: '__never_matches__', op: 'eq', value: true },
       then: fallback.then,
       stop: fallback.stop,
       source: 'deterministic',
@@ -217,7 +221,7 @@ async function compileOneRule(text: string, id: string): Promise<OneRuleResult> 
   const fallback = deterministicCompile(text);
   const validated = validateCond(fallback.when, ALLOW);
   return {
-    when: validated ?? { fact: '__uncompiled', op: 'eq', value: true },
+    when: validated ?? { fact: '__never_matches__', op: 'eq', value: true },
     then: fallback.then,
     stop: fallback.stop,
     source: 'deterministic',

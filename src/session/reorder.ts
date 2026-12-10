@@ -25,6 +25,8 @@ export class ReorderBuffer {
   readonly buffer = new Map<number, Pending>();
   /** Seqs that were given up (a late copy is stale). */
   readonly givenUp = new Set<number>();
+  /** Seqs that were processed (a duplicate still gets the stored response). */
+  readonly processedSeqs = new Set<number>();
   private gapTimer: NodeJS.Timeout | null = null;
 
   constructor(
@@ -57,10 +59,7 @@ export class ReorderBuffer {
         return;
       }
       // Give up every seq below the lowest buffered seq.
-      for (let seq = this.nextSeq; seq < currentLowest; seq++) {
-        this.givenUp.add(seq);
-      }
-      this.nextSeq = currentLowest;
+      this.giveUpBelow(currentLowest);
       this.onGapExpiry(currentLowest);
     }, this.gapTimeoutMs);
     if (typeof this.gapTimer.unref === 'function') this.gapTimer.unref();
@@ -75,9 +74,35 @@ export class ReorderBuffer {
 
   /**
    * True when the seq has been given up or the night already moved past it.
+   *
+   * A seq that was already processed is NOT stale: the night keeps the stored
+   * response for it, so a duplicate still gets its first answer.
    */
   isStale(seq: number): boolean {
+    if (this.processedSeqs.has(seq)) return false;
     return this.givenUp.has(seq) || seq < this.nextSeq;
+  }
+
+  /** Mark a seq as processed. */
+  markProcessed(seq: number): void {
+    this.processedSeqs.add(seq);
+  }
+
+  /**
+   * Give up every seq below `lowest` that was never processed.
+   *
+   * The seqs that WERE processed keep their stored response, so a duplicate
+   * still gets its first answer; only a seq that was never seen is stale.
+   */
+  giveUpBelow(lowest: number): number[] {
+    const abandoned: number[] = [];
+    for (let seq = this.nextSeq; seq < lowest; seq++) {
+      if (this.processedSeqs.has(seq)) continue;
+      this.givenUp.add(seq);
+      abandoned.push(seq);
+    }
+    this.nextSeq = lowest;
+    return abandoned;
   }
 
   dispose(): void {

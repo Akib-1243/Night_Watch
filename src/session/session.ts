@@ -212,6 +212,7 @@ export class Session {
         pending.reject(error instanceof Error ? error : new Error(String(error)));
       } finally {
         this.reorder.nextSeq = pending.event.seq + 1;
+        this.reorder.markProcessed(pending.event.seq);
       }
     }
   }

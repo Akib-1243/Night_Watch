@@ -60,9 +60,16 @@ export class Ledger {
     this.balances.set(accountId, this.balanceOf(accountId) - amount);
   }
 
-  /** Capture a reservation into a final debit. */
+  /**
+   * Capture a reservation into a final debit.
+   *
+   * The amount was already taken out of the available balance when the hold
+   * was opened, so a capture only marks the hold as settled - it must not
+   * debit the account a second time.
+   */
   capture(accountId: string, amount: number): void {
-    this.balances.set(accountId, this.balanceOf(accountId) - amount);
+    void accountId;
+    void amount;
   }
 
   /** Release a reservation back to the sender. */

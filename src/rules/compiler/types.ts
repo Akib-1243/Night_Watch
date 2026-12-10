@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Compiler types and validation (doc 03 §3, §6).
  *
  * The compiled form is:
@@ -123,7 +123,7 @@ export function validateCond(cond: unknown, allow: AllowList, depth = 0): Cond |
   return leaf;
 }
 
-const FALSE_LEAF: Cond = { fact: '__invalid', op: 'eq', value: true };
+const FALSE_LEAF: Cond = { fact: '__never_matches__', op: 'eq', value: true };
 
 function isScalar(value: unknown): boolean {
   return (
@@ -214,7 +214,7 @@ export function validateRuleset(
         id: input.id,
         priority: input.priority,
         enabled: input.enabled,
-        when: { fact: '__uncompiled', op: 'eq', value: true },
+        when: { fact: '__never_matches__', op: 'eq', value: true },
         then: { decision: 'APPROVE', reason: 'NONE', freeze: false },
         stop: false,
       });

@@ -1,3 +1,5 @@
+import 'dotenv/config';
+
 /**
  * Documented ambiguities (AGENT.md "Documented ambiguities").
  *
@@ -49,11 +51,24 @@ export const config = {
   /** An auth token is an alternative to the API key (gateway setups). */
   anthropicAuthToken: process.env.ANTHROPIC_AUTH_TOKEN ?? '',
   anthropicBaseUrl: (process.env.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com').replace(/\/+$/, ''),
-  compilerModel: process.env.COMPILER_MODEL ?? 'claude-haiku-4-5-20251001',
+  geminiApiKey: process.env.GEMINI_API_KEY ?? '',
+  geminiBaseUrl: (process.env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, ''),
+  compilerProvider:
+    process.env.COMPILER_PROVIDER ??
+    (process.env.GEMINI_API_KEY ? 'gemini' : 'anthropic'),
+  compilerModel:
+    process.env.COMPILER_MODEL ??
+    (process.env.GEMINI_API_KEY ? 'gemini-4-hydrogen' : 'claude-haiku-4-5-20251001'),
   logLevel: process.env.LOG_LEVEL ?? 'info',
 };
 
 /** True when the service has credentials for the LLM compiler. */
 export function hasLlmCredentials(): boolean {
-  return config.anthropicApiKey.length > 0 || config.anthropicAuthToken.length > 0;
+  if (config.compilerProvider === 'gemini') return config.geminiApiKey.length > 0;
+  if (config.compilerProvider === 'anthropic') {
+    return config.anthropicApiKey.length > 0 || config.anthropicAuthToken.length > 0;
+  }
+  return config.geminiApiKey.length > 0 ||
+    config.anthropicApiKey.length > 0 ||
+    config.anthropicAuthToken.length > 0;
 }

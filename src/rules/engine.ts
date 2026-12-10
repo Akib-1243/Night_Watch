@@ -239,7 +239,7 @@ function collectCondFacts(cond: Cond, out: Set<string>): void {
     collectCondFacts(cond.not, out);
     return;
   }
-  if (cond.fact && !cond.fact.startsWith('event.')) {
+  if (cond.fact && !cond.fact.startsWith('event.') && !cond.fact.startsWith('__')) {
     out.add(cond.fact);
   }
 }
