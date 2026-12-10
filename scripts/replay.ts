@@ -59,6 +59,20 @@ const sessionOverride = (() => {
   return args[index + 1] ?? null;
 })();
 
+/**
+ * The session id used for this run.
+ *
+ * A night is one session, and a session keeps its state for the whole run.
+ * Replaying the same file twice against the same server would therefore hit
+ * the previous run's state, so every run gets a fresh id unless one is given
+ * explicitly with `--session`.
+ */
+const sessionId = sessionOverride ?? `replay-${Date.now().toString(36)}-${randomToken()}`;
+
+function randomToken(): string {
+  return Math.random().toString(36).slice(2, 8);
+}
+
 async function post(event: unknown): Promise<{ status: number; body: unknown }> {
   const response = await fetch(`${baseUrl}/decide`, {
     method: 'POST',
@@ -189,6 +203,11 @@ async function main(): Promise<void> {
     expectedBySeq.set(delivery.event['seq'] as number, delivery);
   }
 
+  // With a seq withheld the night state differs from the recorded one, so the
+  // recorded bodies no longer apply. Only the late copy is checked then (it
+  // must be 409 STALE_SEQ).
+  const gradedBodiesApply = dropped.length === 0;
+
   // Send the deliveries, wave by wave.
   const waveOrder = deliveries.map((d) => d.event['seq'] as number);
   const concurrentGroups = new Map<string, Delivery[]>();
@@ -216,7 +235,12 @@ async function main(): Promise<void> {
       const result = await send(only);
       results.set(seq, result);
       checked++;
-      report(seq, only, result, expectedBySeq.get(seq));
+      failures += report(
+        seq,
+        only,
+        result,
+        gradedBodiesApply ? expectedBySeq.get(seq) : undefined,
+      );
     } else {
       // Fire the wave concurrently, in the file's order, with a small stagger.
       const promises = groupDeliveries.map(async (d, index) => {
@@ -227,7 +251,12 @@ async function main(): Promise<void> {
       for (const { d, result } of settled) {
         results.set(d.event['seq'] as number, result);
         checked++;
-        report(d.event['seq'] as number, d, result, expectedBySeq.get(d.event['seq'] as number));
+        failures += report(
+          d.event['seq'] as number,
+          d,
+          result,
+          gradedBodiesApply ? expectedBySeq.get(d.event['seq'] as number) : undefined,
+        );
       }
     }
   }
@@ -274,7 +303,9 @@ async function main(): Promise<void> {
 
 async function send(delivery: Delivery): Promise<{ status: number; body: unknown }> {
   const event = { ...delivery.event };
-  if (sessionOverride) event['session_id'] = sessionOverride;
+  // Every run uses its own session so a replay never inherits the state of
+  // an earlier night on the same server.
+  event['session_id'] = sessionId;
   return post(event);
 }
 
@@ -283,8 +314,8 @@ function report(
   delivery: Delivery,
   result: { status: number; body: unknown },
   expected?: Delivery,
-): void {
-  if (!expected) return;
+): number {
+  if (!expected) return 0;
   const problems = compare(expected.body, (result.body ?? {}) as Record<string, unknown>);
   if (result.status !== expected.status) {
     problems.unshift({ path: 'status', expected: expected.status, actual: result.status });
@@ -299,6 +330,7 @@ function report(
       );
     }
   }
+  return problems.length;
 }
 
 function sleep(ms: number): Promise<void> {
