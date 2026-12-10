@@ -2,15 +2,25 @@
  * Deterministic fallback parser (doc 03 §7).
  *
  * A meaning-regex -> keyword dictionary built from the keyword table, plus a
- * small grammar for the conventions of §1.7. Used when the LLM fails or
- * times out, and as a cross-check in tests.
+ * grammar for the conventions of §1.7. Used when the LLM fails or times out,
+ * and as a cross-check in tests.
  *
- * The parser works in two steps:
- *   1. Split the condition part of the text into leaf phrases, using the
- *      grouping conventions ("both ... and ...", "either ... or ...",
- *      "all of these: ...", "any one of these: ...", "N things: ...").
- *   2. Link each leaf phrase to a keyword of the table and to an operator
- *      with a value.
+ * HOW IT WORKS
+ *
+ * The desk's wording is free, so the parser never tries to split the text
+ * into arbitrary fragments and guess. Instead it works on the ORIGINAL text
+ * in three passes:
+ *
+ *   1. Structure: find the group markers ("both ... and ...", "either ... or
+ *      ...", "all of these: ...", "any one of these: ...") and the top level
+ *      conjunction list (", and", "and", "or") and cut the condition into
+ *      spans. A span is either a group or a leaf.
+ *   2. Link: each leaf span is matched against the keyword dictionary. The
+ *      MATCHED SPAN of the keyword is kept, because it tells us which numbers
+ *      belong to the fact (a window such as "45 minutes") and which belong to
+ *      the comparison value.
+ *   3. Value: the comparison operator and its value are read relative to the
+ *      keyword span, so a value can sit on either side of the operator.
  *
  * A phrase that cannot be linked becomes a missing-fact leaf: it is always
  * false, never an error (doc 03 §4).
@@ -26,7 +36,7 @@ import { FEATURES } from '../features/registry.js';
 /**
  * A windowed family: one entry per legal window.
  */
-interface WindowFamily {
+export interface WindowFamily {
   /** Prefix of the keyword, e.g. `f.out_count_` -> `f.out_count_10m`. */
   prefix: string;
   /** The legal windows. */
@@ -77,12 +87,18 @@ export const PHRASE_TABLE: PhraseEntry[] = [
   /* --- last value / minutes since (no window) ------------------------- */
   featureEntry(
     'f.mins_since_sim_swap',
-    /(?:latest|last|most recent)[^.]*?SIM\s+(?:card\s+)?(?:was\s+)?(?:swapped|replaced)/i,
+    /(?:latest|last|most recent)[^.,;]*?SIM\s+(?:card\s+)?(?:was\s+)?(?:swapped|replaced)/i,
     60,
+  ),
+  // The noun form: "the latest SIM swap was 60 minutes ago".
+  featureEntry(
+    'f.mins_since_sim_swap',
+    /(?:latest|last|most recent)[^.,;]*?SIM\s+swap\b/i,
+    58,
   ),
   featureEntry(
     'f.mins_since_sim_swap',
-    new RegExp(`SIM[^.]*?(?:swapped|replaced)[^.]*?${WINDOW}\\s*ago`, 'i'),
+    new RegExp(`SIM[^.,;]*?(?:swapped|replaced|swap)[^.,;]*?${WINDOW}\\s*ago`, 'i'),
     60,
     1,
   ),
@@ -93,63 +109,66 @@ export const PHRASE_TABLE: PhraseEntry[] = [
   ),
   featureEntry(
     'f.mins_since_fail',
-    new RegExp(`failed\\s+(?:to\\s+)?log\\s*in[^.]*?${WINDOW}\\s*ago`, 'i'),
+    new RegExp(`failed\\s+(?:to\\s+)?log\\s*in[^.,;]*?${WINDOW}\\s*ago`, 'i'),
     60,
     1,
   ),
   featureEntry(
     'f.mins_since_login',
-    new RegExp(`(?:logged\\s*in|successful\\s+login)[^.]*?${WINDOW}\\s*ago`, 'i'),
+    new RegExp(`(?:logged\\s*in|successful\\s+login)[^.,;]*?${WINDOW}\\s*ago`, 'i'),
     60,
     1,
   ),
   featureEntry(
     'f.mins_since_reset',
-    new RegExp(`(?:password\\s*(?:was\\s*)?(?:reset|changed))[^.]*?${WINDOW}\\s*ago`, 'i'),
+    new RegExp(`(?:password\\s*(?:was\\s*)?(?:reset|changed))[^.,;]*?${WINDOW}\\s*ago`, 'i'),
     60,
     1,
   ),
   featureEntry(
     'f.mins_since_out',
-    new RegExp(`(?:outgoing payment|sent money|made a payment|paid out)[^.]*?${WINDOW}\\s*ago`, 'i'),
+    new RegExp(`(?:outgoing payment|sent money|made a payment|paid out)[^.,;]*?${WINDOW}\\s*ago`, 'i'),
     55,
     1,
   ),
-  featureEntry('f.last_out_memo', /memo[^.]*?(?:latest|last)[^.]*?(?:outgoing|payment|transfer)/i, 50),
-  featureEntry('f.last_memo', /memo[^.]*?(?:latest|last)[^.]*?transfer/i, 45),
-  featureEntry('f.last_reset_method', /method[^.]*?(?:latest|last)[^.]*?password reset/i, 50),
+  featureEntry('f.last_out_memo', /memo[^.,;]*?(?:latest|last)[^.,;]*?(?:outgoing|payment|transfer)/i, 50),
+  featureEntry('f.last_memo', /memo[^.,;]*?(?:latest|last)[^.,;]*?transfer/i, 45),
+  featureEntry('f.last_reset_method', /method[^.,;]*?(?:latest|last)[^.,;]*?password reset/i, 50),
   featureEntry('f.new_device', /new device/i, 50),
 
   /* --- failed logins --------------------------------------------------- */
+  // The count sits before "or more" and the window after "in the".
   featureEntry(
     'f.failed_logins_45m',
     new RegExp(
-      `failed\\s+(?:to\\s+)?log\\s*in\\s+\\d+\\s+or more times? in the\\s+${WINDOW}\\b`,
+      `failed\\s+(?:to\\s+)?log\\s*in\\s+(\\d+)\\s+or more times? in the\\s+${WINDOW}\\b`,
       'i',
     ),
     70,
-    1,
+    2,
     WINDOW_FAMILIES[0],
   ),
   featureEntry(
     'f.failed_25m',
     new RegExp(
-      `failed\\s+(?:to\\s+)?log\\s*in\\s+\\d+\\s+or more times? in the\\s+25\\s*minutes?`,
+      `failed\\s+(?:to\\s+)?log\\s*in\\s+(\\d+)\\s+or more times? in the\\s+25\\s*minutes?`,
       'i',
     ),
     70,
+    1,
   ),
   featureEntry(
     'f.failed_logins_45m',
-    new RegExp(`\\d+\\s+or more failed logins?[^.]*?in the\\s+45\\s*minutes?`, 'i'),
+    new RegExp(`(\\d+)\\s+or more failed logins?[^.,;]*?in the\\s+45\\s*minutes?`, 'i'),
     65,
+    1,
   ),
 
   /* --- outgoing payments ----------------------------------------------- */
   featureEntry(
     'f.out_count_10m',
     new RegExp(
-      `(?:${OUT4})[^.]*?(?:already\\s+(?:made|sent))?[^.]*?in the\\s+${WINDOW}\\s*before this (?:one|event)`,
+      `(?:${OUT4})[^.,;]*?(?:already\\s+(?:made|sent))?[^.,;]*?in the\\s+${WINDOW}\\s*before this (?:one|event)`,
       'i',
     ),
     70,
@@ -158,79 +177,93 @@ export const PHRASE_TABLE: PhraseEntry[] = [
   ),
   featureEntry(
     'f.out_cnt_60m',
-    new RegExp(`(?:${OUT4})[^.]*?in the\\s+60\\s*minutes?`, 'i'),
+    new RegExp(`(?:${OUT4})[^.,;]*?in the\\s+60\\s*minutes?`, 'i'),
     70,
   ),
   featureEntry(
     'f.out_sum_15m',
-    new RegExp(`(?:${OUT4})[^.]*?(?:total|sum|amount)[^.]*?in the\\s+${WINDOW}\\s*before this (?:one|event)`, 'i'),
+    new RegExp(`(?:${OUT4})[^.,;]*?(?:total|sum|amount)[^.,;]*?in the\\s+${WINDOW}\\s*before this (?:one|event)`, 'i'),
     68,
     1,
     WINDOW_FAMILIES[2],
   ),
   featureEntry(
     'f.out_sum_30m_inc',
-    /(?:outgoing|transfers?|payments?)[^.]*?(?:total|sum|amount)[^.]*?in the\s+30\s*minutes?[^.]*?including (?:this|the current)/i,
+    /(?:outgoing|transfers?|payments?)[^.,;]*?(?:total|sum|amount)[^.,;]*?in the\s+30\s*minutes?[^.,;]*?including (?:this|the current)/i,
     72,
   ),
   featureEntry(
     'f.out_new_sum_90m',
-    /(?:transfers?)[^.]*?(?:never paid|new payee)[^.]*?(?:total|sum|amount)[^.]*?in the\s+90\s*minutes?/i,
+    /(?:transfers?)[^.,;]*?(?:never paid|new payee)[^.,;]*?(?:total|sum|amount)[^.,;]*?in the\s+90\s*minutes?/i,
     72,
   ),
 
   /* --- card payments --------------------------------------------------- */
-  featureEntry('f.card_cnt_5m', /card payments?[^.]*?in the\s+5\s*minutes?/i, 70),
-  featureEntry('f.card_count_10m', /card payments?[^.]*?in the\s+10\s*minutes?/i, 70),
-  featureEntry('f.card_txn_15m', /card payments?[^.]*?in the\s+15\s*minutes?/i, 70),
-  featureEntry('f.card_30m', /card payments?[^.]*?in the\s+30\s*minutes?/i, 70),
-  featureEntry('f.card_max_30m', /largest[^.]*?card payment[^.]*?in the\s+30\s*minutes?/i, 72),
-  featureEntry('f.card_max_120m', /largest[^.]*?card payment[^.]*?in the\s+120\s*minutes?/i, 72),
-  featureEntry('f.small_card_10m', /card payments?[^.]*?at most\s+100[^.]*?in the\s+10\s*minutes?/i, 74),
+  featureEntry('f.card_cnt_5m', /card payments?[^.,;]*?in the\s+5\s*minutes?/i, 70),
+  featureEntry('f.card_count_10m', /card payments?[^.,;]*?in the\s+10\s*minutes?/i, 70),
+  featureEntry('f.card_txn_15m', /card payments?[^.,;]*?in the\s+15\s*minutes?/i, 70),
+  featureEntry('f.card_30m', /card payments?[^.,;]*?in the\s+30\s*minutes?/i, 70),
+  featureEntry('f.card_max_30m', /largest[^.,;]*?card payment[^.,;]*?in the\s+30\s*minutes?/i, 72),
+  featureEntry('f.card_max_120m', /largest[^.,;]*?card payment[^.,;]*?in the\s+120\s*minutes?/i, 72),
+  featureEntry('f.small_card_10m', /card payments?[^.,;]*?at most\s+100[^.,;]*?in the\s+10\s*minutes?/i, 74),
 
   /* --- cash-outs ------------------------------------------------------- */
-  featureEntry('f.cashouts_10m', /MFS\s*cash-?outs?[^.]*?in the\s+10\s*minutes?/i, 70),
-  featureEntry('f.cash_max_45m', /largest[^.]*?MFS\s*cash-?out[^.]*?in the\s+45\s*minutes?/i, 72),
-  featureEntry('f.cash_count_60m', /MFS\s*cash-?outs?[^.]*?in the\s+60\s*minutes?/i, 70),
-  featureEntry('f.agents_90m', /different[^.]*?agents?[^.]*?in the\s+90\s*minutes?/i, 72),
+  featureEntry('f.cashouts_10m', /MFS\s*cash-?outs?[^.,;]*?in the\s+10\s*minutes?/i, 70),
+  featureEntry('f.cash_max_45m', /largest[^.,;]*?MFS\s*cash-?out[^.,;]*?in the\s+45\s*minutes?/i, 72),
+  featureEntry('f.cash_count_60m', /MFS\s*cash-?outs?[^.,;]*?in the\s+60\s*minutes?/i, 70),
+  featureEntry('f.agents_90m', /different[^.,;]*?agents?[^.,;]*?in the\s+90\s*minutes?/i, 72),
 
   /* --- devices --------------------------------------------------------- */
   featureEntry(
     'f.dev_big_60m',
-    /(?:transfers?|MFS\s*cash-?outs?)[^.]*?at least\s+10000[^.]*?in the\s+60\s*minutes?/i,
+    /(?:transfers?|MFS\s*cash-?outs?)[^.,;]*?at least\s+10000[^.,;]*?in the\s+60\s*minutes?/i,
     74,
   ),
-  featureEntry('f.dev_fail_30m', /failed logins?[^.]*?in the\s+30\s*minutes?/i, 72),
-  featureEntry('f.dev_people_60m', /different[^.]*?people[^.]*?in the\s+60\s*minutes?/i, 72),
-  featureEntry('f.devices_60m', /different[^.]*?devices?[^.]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.dev_fail_30m', /failed logins?[^.,;]*?in the\s+30\s*minutes?/i, 72),
+  featureEntry('f.dev_people_60m', /different[^.,;]*?people[^.,;]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.devices_60m', /different[^.,;]*?devices?[^.,;]*?in the\s+60\s*minutes?/i, 72),
 
   /* --- bills ------------------------------------------------------------ */
-  featureEntry('f.bills_20m', /bill payments?[^.]*?in the\s+20\s*minutes?/i, 70),
+  featureEntry('f.bills_20m', /bill payments?[^.,;]*?in the\s+20\s*minutes?/i, 70),
 
   /* --- senders / payers -------------------------------------------------- */
-  featureEntry('f.senders_15m', /different[^.]*?senders?[^.]*?in the\s+15\s*minutes?/i, 72),
-  featureEntry('f.senders_to_cp_60m', /different[^.]*?senders?[^.]*?in the\s+60\s*minutes?/i, 72),
-  featureEntry('f.cp_senders_30m', /different[^.]*?senders?[^.]*?in the\s+30\s*minutes?/i, 72),
-  featureEntry('f.payers_60m', /different[^.]*?payers?[^.]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.senders_15m', /different[^.,;]*?senders?[^.,;]*?in the\s+15\s*minutes?/i, 72),
+  featureEntry('f.senders_to_cp_60m', /different[^.,;]*?senders?[^.,;]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.cp_senders_30m', /different[^.,;]*?senders?[^.,;]*?in the\s+30\s*minutes?/i, 72),
+  featureEntry('f.payers_60m', /different[^.,;]*?payers?[^.,;]*?in the\s+60\s*minutes?/i, 72),
 
   /* --- customer amount / transfer max ------------------------------------ */
-  featureEntry('f.cust_amt_60m', /sum[^.]*?amount[^.]*?in the\s+60\s*minutes?/i, 72),
-  featureEntry('f.tr_max_60m', /largest[^.]*?transfer[^.]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.cust_amt_60m', /sum[^.,;]*?amount[^.,;]*?in the\s+60\s*minutes?/i, 72),
+  featureEntry('f.tr_max_60m', /largest[^.,;]*?transfer[^.,;]*?in the\s+60\s*minutes?/i, 72),
 ];
 
 /** Built-in facts, named by meaning. */
 export const BUILTIN_PHRASES: { pattern: RegExp; keyword: string; priority: number }[] = [
-  { pattern: /payee[^.]*?never paid before/i, keyword: 'counterparty.is_new', priority: 80 },
-  { pattern: /never paid (?:this )?payee before/i, keyword: 'counterparty.is_new', priority: 80 },
-  { pattern: /payee[^.]*?has never been paid/i, keyword: 'counterparty.is_new', priority: 80 },
+  { pattern: /payee[^.,;]*?(?:has\s+|have\s+)?never paid before/i, keyword: 'counterparty.is_new', priority: 80 },
+  { pattern: /payee[^.,;]*?never paid before/i, keyword: 'counterparty.is_new', priority: 80 },
+  { pattern: /never paid (?:this |the )?payee before/i, keyword: 'counterparty.is_new', priority: 80 },
+  { pattern: /payee[^.,;]*?has never been paid/i, keyword: 'counterparty.is_new', priority: 80 },
   { pattern: /new payee/i, keyword: 'counterparty.is_new', priority: 75 },
-  { pattern: /payee[^.]*?confirmed as a fraudster/i, keyword: 'counterparty.confirmed_fraud', priority: 80 },
+  { pattern: /payee[^.,;]*?confirmed as a fraudster/i, keyword: 'counterparty.confirmed_fraud', priority: 80 },
   { pattern: /the amount\b/i, keyword: 'event.amount', priority: 30 },
   { pattern: /the payment amount\b/i, keyword: 'event.amount', priority: 35 },
   { pattern: /the rail\b|sent by (NPSB|BEFTN|RTGS|INTERNAL)/i, keyword: 'event.rail', priority: 60 },
   { pattern: /the memo\b/i, keyword: 'event.memo', priority: 60 },
   { pattern: /the customer's segment|elderly customers?|student customers?|salaried customers?/i, keyword: 'event.customer.segment', priority: 60 },
   { pattern: /aged 60 or more|60 or older/i, keyword: 'event.customer.age_band', priority: 60 },
+];
+
+/**
+ * Facts that are inherently boolean.
+ *
+ * When such a fact is named without a comparison, the phrase states the fact
+ * holds: "it's a transfer to a payee they have never paid before" means
+ * `counterparty.is_new` is true.
+ */
+export const BOOLEAN_FACTS: string[] = [
+  'counterparty.is_new',
+  'counterparty.confirmed_fraud',
+  'txn.geo_is_home',
 ];
 
 /** Outcome words (doc 03 §4). */
@@ -297,7 +330,7 @@ export function parseValue(text: string): { value: unknown; ok: boolean } {
 }
 
 /** The first value token of a phrase. */
-function stripTail(text: string): string {
+export function stripTail(text: string): string {
   const match = /^\s*("(?:[^"]*)"|-?\d+|true|false|null|[A-Za-z_][A-Za-z0-9_+\-]*)/.exec(text);
   if (!match) return '';
   return match[1];
@@ -328,13 +361,40 @@ function parseList(text: string): unknown[] {
 /* ------------------------------------------------------------------ */
 
 /**
- * Find the keyword a phrase means.
+ * Map a captured window onto the legal keyword of a family, or null when the
+ * window is not defined (doc 04: the window sets are closed).
  */
-export function lookupPhrase(phrase: string): { keyword: string } | null {
-  let best: { keyword: string; priority: number } | null = null;
+export function keywordForWindow(family: WindowFamily, window: number): string | null {
+  if (!Number.isFinite(window) || !family.windows.includes(window)) return null;
+  const candidate = `${family.prefix}${window}${family.suffix}`;
+  return FEATURES.has(candidate) ? candidate : null;
+}
+
+/**
+ * A keyword linked to the span of the phrase that produced it.
+ */
+export interface KeywordLink {
+  keyword: string;
+  /** The matched span inside the searched text. */
+  start: number;
+  end: number;
+  /** The numbers captured inside the span (a window, for instance). */
+  numbers: number[];
+}
+
+/**
+ * Link a phrase to a keyword of the table.
+ *
+ * The feature dictionary wins over the built-in facts. The matched span is
+ * returned so the caller can tell the fact's own numbers from the comparison
+ * value.
+ */
+export function linkKeyword(text: string): KeywordLink | null {
+  let best: { keyword: string; priority: number; start: number; end: number; numbers: number[] } | null =
+    null;
 
   for (const entry of PHRASE_TABLE) {
-    const match = entry.pattern.exec(phrase);
+    const match = entry.pattern.exec(text);
     if (!match) continue;
     if (best && entry.priority <= best.priority) continue;
 
@@ -346,21 +406,45 @@ export function lookupPhrase(phrase: string): { keyword: string } | null {
       if (!candidate) continue; // an undefined window is not a fact
       keyword = candidate;
     }
-    best = { keyword, priority: entry.priority };
+    const numbers = (match[0].match(/-?\d+/g) ?? []).map((n) => Number.parseInt(n, 10));
+    best = {
+      keyword,
+      priority: entry.priority,
+      start: match.index,
+      end: match.index + match[0].length,
+      numbers,
+    };
+  }
+  if (best) {
+    return { keyword: best.keyword, start: best.start, end: best.end, numbers: best.numbers };
   }
 
-  if (!best) return null;
-  return { keyword: best.keyword };
+  for (const entry of BUILTIN_PHRASES) {
+    const match = entry.pattern.exec(text);
+    if (!match) continue;
+    if (best && entry.priority <= best.priority) continue;
+    const numbers = (match[0].match(/-?\d+/g) ?? []).map((n) => Number.parseInt(n, 10));
+    best = {
+      keyword: entry.keyword,
+      priority: entry.priority,
+      start: match.index,
+      end: match.index + match[0].length,
+      numbers,
+    };
+  }
+  if (best) {
+    return { keyword: best.keyword, start: best.start, end: best.end, numbers: best.numbers };
+  }
+
+  return null;
 }
 
 /**
- * Map a captured window onto the legal keyword of a family, or null when the
- * window is not defined (doc 04: the window sets are closed).
+ * Find the keyword a phrase means (without the span).
  */
-export function keywordForWindow(family: WindowFamily, window: number): string | null {
-  if (!Number.isFinite(window) || !family.windows.includes(window)) return null;
-  const candidate = `${family.prefix}${window}${family.suffix}`;
-  return FEATURES.has(candidate) ? candidate : null;
+export function lookupPhrase(phrase: string): { keyword: string } | null {
+  const link = linkKeyword(phrase);
+  return link ? { keyword: link.keyword } : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -373,16 +457,17 @@ export interface DeterministicResult {
   stop: boolean;
 }
 
+const FALSE_COND: Cond = { fact: '__uncompiled', op: 'eq', value: true };
+
 /**
  * The deterministic fallback compiler. Never throws: a rule it cannot
  * understand becomes a never-matching rule (doc 03 §5 step 7).
  */
 export function deterministicCompile(text: string): DeterministicResult {
   const outcome = parseOutcome(text);
-  const structure = parseConditionStructure(text);
-
+  const when = parseCondition(text);
   return {
-    when: structure.when,
+    when,
     then: { decision: outcome.decision, reason: outcome.reason, freeze: outcome.freeze },
     stop: outcome.stop,
   };
@@ -413,105 +498,520 @@ function parseOutcome(text: string): {
   return { decision, reason, freeze, stop };
 }
 
-const FALSE_COND: Cond = { fact: '__uncompiled', op: 'eq', value: true };
-
 /**
- * Parse the condition part of the text into a tree of groups and leaves.
+ * Parse the condition part of the text into a condition tree.
  */
-function parseConditionStructure(text: string): { when: Cond } {
+function parseCondition(text: string): Cond {
   const condition = conditionPartOf(text);
-
-  // A group marker ("both ... and ...", "either ... or ...") cuts the
-  // condition into children.
-  const markers = findGroupMarkers(condition);
-  if (markers.length > 0) {
-    const kind: 'all' | 'any' =
-      /\beither\b|\bany one of these\b/i.test(condition) ? 'any' : 'all';
-
-    const children: Cond[] = [];
-    for (const span of splitByMarkers(condition, markers)) {
-      children.push(parseConditionStructure(span).when);
-    }
-    if (children.length === 0) return { when: FALSE_COND };
-    if (children.length === 1) return { when: children[0] };
-    return { when: { [kind]: children } as Cond };
-  }
-
-  // No group marker: the condition may still be a list of conjuncts
-  // separated by ", and" / "and" / "or".
-  const parts = splitByConjunctions(condition);
-  if (parts.length > 1) {
-    const kind: 'all' | 'any' = /\bor\b/i.test(condition) ? 'any' : 'all';
-    const children: Cond[] = [];
-    for (const part of parts) {
-      const child = parseConditionStructure(part);
-      if (child.when !== FALSE_COND) children.push(child.when);
-    }
-    if (children.length === 0) return { when: FALSE_COND };
-    if (children.length === 1) return { when: children[0] };
-    return { when: { [kind]: children } as Cond };
-  }
-
-  const leaf = parseLeaf(condition);
-  return { when: leaf ?? FALSE_COND };
+  return parseGroup(condition, 0);
 }
 
 /**
- * Split a condition into conjuncts on ", and", "and", "or".
- *
- * Only a conjunction that actually separates two complete conditions is used,
- * so a phrase like "a transfer, MFS cash-out, card payment or bill payment"
- * (a list of kinds) is not torn apart.
+ * Parse a group of conditions. The spans of the group are combined with the
+ * joiner of the span that FOLLOWS them: "and" joins with "all", "or" joins
+ * with "any".
  */
-function splitByConjunctions(condition: string): string[] {
-  const parts: string[] = [];
-  let start = 0;
+function parseGroup(condition: string, depth: number): Cond {
+  // The keyword table allows at most 5 levels of nesting (doc 03 §1).
+  if (depth > 5) return FALSE_COND;
 
+  const spans = splitIntoSpans(condition);
+  if (spans.length === 0) return FALSE_COND;
+
+  const children: Cond[] = [];
+  for (const span of spans) {
+    const child = parseSpan(span, depth + 1);
+    if (child !== null) children.push(child);
+  }
+  if (children.length === 0) return FALSE_COND;
+  if (children.length === 1) return children[0];
+
+  // The joiner of the LAST span decides how the group combines.
+  const lastJoiner = spans[spans.length - 1].joiner;
+  if (lastJoiner === 'or') return { any: children };
+  return { all: children };
+}
+
+/**
+ * A span of the condition text with the way it joins the next one.
+ */
+interface Span {
+  text: string;
+  joiner: 'and' | 'or';
+}
+
+/**
+ * Split the condition into spans at the group markers and the top-level
+ * conjunctions.
+ *
+ * "either X or Y" cuts at the "or"; "both X and Y" cuts at the "and"; a plain
+ * list "A, and B, and C" cuts at the commas.
+ */
+function splitIntoSpans(condition: string): Span[] {
+  return splitTopLevel(condition);
+}
+
+/**
+ * Split a condition into its top-level conjuncts.
+ *
+ * The desk groups conditions with "both ... and ...", "either ... or ...",
+ * "all of these: ...", "any one of these: ..." and spoken lists ("three
+ * things: ..."). A group marker cuts the text into a group; a plain
+ * conjunction (", and", ", or") cuts it into siblings.
+ *
+ * The result is a list of spans whose joiner says how they combine.
+ */
+function splitTopLevel(condition: string): Span[] {
+  const text = condition.trim();
+  if (text.length === 0) return [];
+
+  // The group markers are tried in the order they appear in the text, so the
+  // OUTERMOST group wins. "when three things come together: A, B, C" must be
+  // handled before the "either ... or" inside its third clause.
+  // "when three things come together: ..." - the "when" may already have
+  // been consumed by `conditionPartOf`, so the pattern does not require it.
+  const togetherMatch = /\b(?:\w+\s+)?things?\s+come\s+together\s*:?/i.exec(text);
+  const anyMatch = /\bany one of these\s*:?/i.exec(text);
+  const allMatch = /\ball of these\s*:?/i.exec(text);
+  const eitherMatch = /\beither\b/i.exec(text);
+  const bothMatch = /\bboth\b/i.exec(text);
+
+  const markerIndex = Math.min(
+    ...[togetherMatch?.index, anyMatch?.index, allMatch?.index, eitherMatch?.index, bothMatch?.index]
+      .filter((index): index is number => index !== undefined)
+      .concat([Number.POSITIVE_INFINITY]),
+  );
+
+  // "when three things come together: A, B, C" - a list joined with "and".
+  if (togetherMatch && togetherMatch.index === markerIndex) {
+    const parts = splitCommaList(text.slice(togetherMatch.index + togetherMatch[0].length));
+    return parts.map((part) => ({ text: part, joiner: 'and' }));
+  }
+
+  // "any one of these: A, B, C" - a list joined with "or".
+  if (anyMatch && anyMatch.index === markerIndex) {
+    const parts = splitCommaList(text.slice(anyMatch.index + anyMatch[0].length));
+    return parts.map((part, index) => ({ text: part, joiner: index === 0 ? 'and' : 'or' }));
+  }
+
+  // "all of these: A, B, C" - a list joined with "and".
+  if (allMatch && allMatch.index === markerIndex) {
+    const parts = splitCommaList(text.slice(allMatch.index + allMatch[0].length));
+    return parts.map((part) => ({ text: part, joiner: 'and' }));
+  }
+
+  // "either X or Y" - one group with two children.
+  //
+  // The marker must START the text. When it appears later ("A, B, and either
+  // C or D") the text before it is a separate conjunct, and the clause that
+  // holds the marker is a nested group of its own.
+  if (eitherMatch && eitherMatch.index === markerIndex && startsSpan(text, eitherMatch.index)) {
+    const after = text.slice(eitherMatch.index + eitherMatch[0].length);
+    const orMatch = findGroupSeparator(after);
+    if (orMatch) {
+      const left = after.slice(0, orMatch.index);
+      const right = after.slice(orMatch.index + orMatch[0].length);
+      return [
+        { text: left, joiner: 'and' },
+        { text: right, joiner: 'or' },
+      ];
+    }
+  }
+
+  // "both X and Y" - one group with two children.
+  if (bothMatch && bothMatch.index === markerIndex && startsSpan(text, bothMatch.index)) {
+    const after = text.slice(bothMatch.index + bothMatch[0].length);
+    const andMatch = findWordOutsideParens(after, /\band\b/i);
+    if (andMatch) {
+      const left = after.slice(0, andMatch.index);
+      const right = after.slice(andMatch.index + andMatch[0].length);
+      return [
+        { text: left, joiner: 'and' },
+        { text: right, joiner: 'and' },
+      ];
+    }
+  }
+
+  // A plain list: ", and A, and B" or ", or A, or B".
   const commaPattern = /,\s*(and|or)\s+/gi;
+  const spans: Span[] = [];
+  let start = 0;
+  let joiner: 'and' | 'or' = 'and';
   let match: RegExpExecArray | null;
-  while ((match = commaPattern.exec(condition)) !== null) {
-    const chunk = condition.slice(start, match.index);
-    if (chunk.trim().length > 0) parts.push(chunk);
+  while ((match = commaPattern.exec(text)) !== null) {
+    const chunk = text.slice(start, match.index).trim();
+    if (chunk.length > 0) spans.push({ text: chunk, joiner });
+    joiner = /^,\s*or/i.test(match[0]) ? 'or' : 'and';
     start = match.index + match[0].length;
   }
-  const tail = condition.slice(start);
-  if (tail.trim().length > 0) parts.push(tail);
+  const tail = text.slice(start).trim();
+  if (tail.length > 0) spans.push({ text: tail, joiner });
 
-  // Further split each part on a bare " and " that separates two conditions
-  // that each name a fact.
-  const refined: string[] = [];
-  for (const part of parts) {
-    for (const sub of splitBareConjunctions(part)) refined.push(sub);
-  }
-  return refined;
+  return spans;
 }
 
 /**
- * Split "A and B" when both sides look like a complete condition.
+ * Find the "or" that separates the two branches of an "either ... or" group.
+ *
+ * An "or" that belongs to a comparison phrase - "50000 Taka or more" - is not
+ * a separator, so those are skipped.
  */
-function splitBareConjunctions(part: string): string[] {
-  const pattern = /\s+and\s+/gi;
-  const candidates: { index: number; length: number }[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(part)) !== null) {
-    candidates.push({ index: match.index, length: match[0].length });
-  }
-  if (candidates.length === 0) return [part];
+function findGroupSeparator(text: string): RegExpExecArray | null {
+  const regex = /\bor\b(?!\s+(?:more|less|above|below|fewer|higher|lower|greater)\b)/gi;
+  return findWordOutsideParens(text, regex);
+}
 
-  const results: string[] = [];
-  let start = 0;
-  for (const candidate of candidates) {
-    const left = part.slice(start, candidate.index);
-    const right = part.slice(candidate.index + candidate.length);
-    // Both sides must name a fact for the split to be meaningful.
-    if (resolveKeyword(left) !== null && resolveKeyword(right) !== null) {
-      results.push(left);
-      start = candidate.index + candidate.length;
+/**
+ * True when the marker at `index` starts the text - only then does it open
+ * the group instead of sitting inside a clause.
+ */
+function startsSpan(text: string, index: number): boolean {
+  const before = text.slice(0, index);
+  if (before.trim().length === 0) return true;
+  // Only a separator may precede the marker: "either" at the very start, or
+  // after a comma or a conjunction.
+  return /(?:,\s*|\band\s+|\bor\s+)$/i.test(before);
+}
+
+/**
+ * Strip filler that introduces a group without adding a condition.
+ *
+ * "on top of both of those either A or B" means "and (either A or B)", and
+ * "in addition to any one of these: ..." means "and (any of ...)".
+ */
+function stripGroupFiller(text: string): string {
+  let out = text;
+  for (let pass = 0; pass < 3; pass++) {
+    const before = out;
+    out = out.replace(
+      /^\s*(?:on top of|in addition to|as well as|along with|in addition to)\s+/i,
+      '',
+    );
+    // "both of those" / "both of them" point back at the earlier clauses.
+    out = out.replace(/^\s*both\s+of\s+(?:those|them|these|it)\b\s*/i, '');
+    out = out.replace(/^\s*all\s+of\s+(?:those|them|these)\b\s*/i, '');
+    if (out === before) break;
+  }
+  return out;
+}
+
+/**
+ * Find a word match that is not inside parentheses.
+ *
+ * The desk writes lists inside brackets - "(a transfer, MFS cash-out, card
+ * payment or bill payment)" - and the "or" of that list is not a condition
+ * separator.
+ */
+function findWordOutsideParens(
+  text: string,
+  pattern: RegExp,
+): RegExpExecArray | null {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  const regex = new RegExp(pattern.source, flags);
+  let depth = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    // Recompute the depth at the match position.
+    depth = 0;
+    for (let i = 0; i < match.index; i++) {
+      if (text[i] === '(') depth++;
+      else if (text[i] === ')') depth--;
+    }
+    if (depth === 0) return match;
+  }
+  return null;
+}
+
+/**
+ * Split a comma list, but not inside parentheses (the desk writes
+ * "(a transfer, MFS cash-out, card payment or bill payment)").
+ */
+function splitCommaList(text: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of text) {
+    if (char === '(') depth++;
+    if (char === ')') depth--;
+    if (char === ',' && depth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter((part) => part.length > 0);
+}
+
+/**
+ * Parse one span into a condition.
+ *
+ * A span may itself be a group ("either X or Y"); in that case it is parsed
+ * recursively.
+ */
+function parseSpan(span: Span, depth: number): Cond | null {
+  const original = span.text.trim();
+  let text = original;
+  let negate = false;
+
+  if (/^it\s+is\s+not\s+the\s+case\s+that\b/i.test(text)) {
+    negate = true;
+    text = text.replace(/^it\s+is\s+not\s+the\s+case\s+that\s+/i, '');
+  }
+  if (/^not\b/i.test(text)) {
+    negate = true;
+    text = text.replace(/^not\s+/i, '');
+  }
+  text = text.replace(/^(?:and|or)\s+/i, '');
+  text = text.replace(/[,;]\s*$/, '');
+
+  // Filler that introduces a group without adding a condition of its own:
+  // "on top of both of those either A or B" is "and (either A or B)".
+  // "both of those" refers back to the clauses before it, so it is not a
+  // group marker of its own.
+  text = stripGroupFiller(text);
+
+  // A span that still holds a group marker is a group.
+  if (hasGroupMarker(text)) {
+    const group = parseGroup(text, depth);
+    if (group === FALSE_COND) return null;
+    return negate ? { not: group } : group;
+  }
+
+  // The keyword is linked in the ORIGINAL text: the desk's wording may rely
+  // on an article ("the amount", "the customer"), and stripping it would
+  // hide the phrase.
+  const link = linkKeyword(original) ?? linkKeyword(text);
+  if (link === null) return null;
+
+  // The comparison is searched in the same text the link came from, so the
+  // spans line up.
+  const haystack = linkKeyword(original) !== null ? original : text;
+
+  // The comparison, searched only OUTSIDE the keyword span: the keyword span
+  // often contains words like "in the 45 minutes" that are not comparisons.
+  const comparison = findComparison(haystack, link);
+
+  if (comparison === null) {
+    // The phrase names a fact but no comparison. A boolean fact stated on its
+    // own means the fact holds.
+    if (BOOLEAN_FACTS.includes(link.keyword)) {
+      const cond: Cond = { fact: link.keyword, op: 'eq', value: true };
+      return negate ? { not: cond } : cond;
+    }
+    // Any other phrase cannot become a condition; it stays missing.
+    return null;
+  }
+
+  let value: unknown;
+  if (comparison.op === 'is_missing') {
+    value = undefined;
+  } else if (comparison.op === 'in' || comparison.op === 'not_in' || comparison.op === 'contains_any') {
+    value = parseList(haystack.slice(comparison.end));
+  } else {
+    value = extractComparisonValue(haystack, comparison, link);
+    if (value === null) return null;
+  }
+
+  const cond: Cond = { fact: link.keyword, op: comparison.op, value };
+  return negate ? { not: cond } : cond;
+}
+
+/**
+ * True when the text still holds a group marker.
+ */
+function hasGroupMarker(text: string): boolean {
+  // "both of those" points back at the earlier clauses, it is not a group.
+  const probe = text.replace(/\bboth\s+of\s+(?:those|them|these|it)\b/gi, '');
+  return (
+    /\beither\b/i.test(probe) ||
+    /\bboth\b/i.test(probe) ||
+    /\ball of these\b/i.test(probe) ||
+    /\bany one of these\b/i.test(probe) ||
+    /\b(?:\w+\s+)?things?\s+come\s+together\b/i.test(probe)
+  );
+}
+
+/**
+ * A comparison found in a phrase.
+ */
+interface Comparison {
+  op: Op;
+  /** The index of the comparison phrase. */
+  index: number;
+  /** The index just after the comparison phrase. */
+  end: number;
+}
+
+/**
+ * Find the comparison of a phrase.
+ *
+ * The candidates are tried from the most specific to the least specific one.
+ * A candidate that lies entirely inside the keyword span is skipped (the
+ * keyword span describes the fact, not the comparison).
+ */
+function findComparison(text: string, link: KeywordLink): Comparison | null {
+  const ordered = [...COMPARISON_PHRASES].sort(
+    (a, b) => b.pattern.source.length - a.pattern.source.length,
+  );
+
+  // First pass: a comparison outside the keyword span. The span often
+  // contains words like "the amount is" that are not comparisons.
+  const outside = findComparisonPass(ordered, text, link, true);
+  if (outside) return outside;
+
+  // Second pass: a comparison inside the span. Some phrases carry their
+  // operator inside it ("failed to log in 2 or more times").
+  return findComparisonPass(ordered, text, link, false);
+}
+
+/**
+ * One pass of the comparison search.
+ */
+function findComparisonPass(
+  ordered: { pattern: RegExp; op: Op }[],
+  text: string,
+  link: KeywordLink,
+  requireOutside: boolean,
+): Comparison | null {
+  for (const candidate of ordered) {
+    const flags = candidate.pattern.flags.includes('g')
+      ? candidate.pattern.flags
+      : `${candidate.pattern.flags}g`;
+    const pattern = new RegExp(candidate.pattern.source, flags);
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const start = match.index;
+      const end = match.index + match[0].length;
+      const insideKeyword = start >= link.start && end <= link.end;
+      if (requireOutside && insideKeyword) continue;
+      return { op: candidate.op, index: start, end };
     }
   }
-  const tail = part.slice(start);
-  if (tail.trim().length > 0) results.push(tail);
-  return results.length > 0 ? results : [part];
+  return null;
+}
+
+/**
+ * Extract the value of a comparison.
+ *
+ * The value is the number next to the comparison phrase:
+ *   - "at least 50000 Taka"      -> 50000 (after)
+ *   - "2 or more times"          -> 2 (before)
+ *   - "swapped 60 minutes ago or less" -> 60 (before)
+ *
+ * A number that belongs to a window of a counted feature ("in the 45
+ * minutes") is not the value: the window was already consumed by the keyword.
+ */
+function extractComparisonValue(
+  text: string,
+  comparison: Comparison,
+  link: KeywordLink,
+): unknown | null {
+  const after = text.slice(comparison.end);
+  const before = text.slice(0, comparison.index);
+
+  // The value after the comparison phrase: "at least 50000".
+  //
+  // A bare word after the phrase is a unit ("times", "Taka"), not a value -
+  // the value then sits in front of the phrase ("2 or more times").
+  const afterToken = stripTail(after);
+  if (afterToken.length > 0) {
+    const parsed = parseValue(afterToken);
+    const isUnitWord =
+      parsed.ok &&
+      typeof parsed.value === 'string' &&
+      !/^(true|false|null)$/i.test(parsed.value);
+    if (
+      parsed.ok &&
+      !isUnitWord &&
+      !(typeof parsed.value === 'number' && isWindowNumber(after, afterToken))
+    ) {
+      return parsed.value;
+    }
+  }
+
+  // The value before the comparison phrase: the closest number to it. The
+  // number may sit inside the keyword span ("failed to log in 2 or more").
+  const beforeNumbers = numbersBefore(before, link);
+  if (beforeNumbers.length > 0) {
+    const candidate = beforeNumbers[beforeNumbers.length - 1];
+    if (!isWindowIntroduction(before, candidate)) return candidate;
+  }
+
+  // The comparison sits inside the keyword span: the number right before it
+  // is still inside the span.
+  const spanBefore = text.slice(link.start, comparison.index);
+  const spanNumbers = numbersBefore(spanBefore, link);
+  if (spanNumbers.length > 0) {
+    const candidate = spanNumbers[spanNumbers.length - 1];
+    if (!isWindowIntroduction(spanBefore, candidate)) return candidate;
+  }
+
+  // Fall back to a number inside the keyword span (e.g. "60 minutes ago").
+  if (beforeNumbers.length > 0) return beforeNumbers[beforeNumbers.length - 1];
+
+  return null;
+}
+
+/**
+ * The numbers of a text that can be a comparison value.
+ *
+ * A number that introduces a WINDOW ("in the 45 minutes") belongs to the
+ * fact, not to the comparison. A number that states an elapsed time
+ * ("60 minutes ago") IS the comparison value.
+ */
+function numbersBefore(text: string, link: KeywordLink): number[] {
+  const out: number[] = [];
+  const pattern = /-?\d+/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const head = text.slice(Math.max(0, match.index - 12), match.index);
+    const tail = text.slice(match.index + match[0].length, match.index + match[0].length + 10);
+    // "in the 45 minutes" introduces a window.
+    if (/in the\s*$/i.test(head) && /^\s*minutes?\b/i.test(tail)) continue;
+    out.push(Number.parseInt(match[0], 10));
+  }
+  void link;
+  return out;
+}
+
+/**
+ * True when a token is a window number ("45 minutes") rather than the
+ * comparison value.
+ */
+function isWindowNumber(text: string, token: string): boolean {
+  const index = text.indexOf(token);
+  if (index === -1) return false;
+  const head = text.slice(Math.max(0, index - 12), index);
+  const tail = text.slice(index + token.length, index + token.length + 12);
+  // "in the 45 minutes" introduces a window.
+  return /in the\s*$/i.test(head) && /^\s*minutes?\b/i.test(tail);
+}
+
+/**
+ * True when the number introduces a window ("45 minutes"), in which case it
+ * belongs to the fact and not to the comparison.
+ */
+function isWindowIntroduction(text: string, number: number): boolean {
+  const index = text.lastIndexOf(String(number));
+  if (index === -1) return false;
+  const tail = text.slice(index + String(number).length, index + String(number).length + 10);
+  return /^\s*minutes?\b/i.test(tail);
+}
+
+/**
+ * The numbers of a text that lie outside the keyword span.
+ */
+function numbersOutside(text: string, link: KeywordLink): number[] {
+  const out: number[] = [];
+  const pattern = /-?\d+/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index >= link.start && match.index < link.end) continue;
+    out.push(Number.parseInt(match[0], 10));
+  }
+  return out;
 }
 
 /**
@@ -533,252 +1033,4 @@ function conditionPartOf(text: string): string {
     }
   }
   return text;
-}
-
-interface Marker {
-  /** The index of the marker in the condition text. */
-  index: number;
-  /** The length of the marker text. */
-  length: number;
-  /** Whether the marker joins with "and" or with "or". */
-  joiner: 'and' | 'or';
-  /** Where the condition really splits, when it differs from the marker. */
-  splitAt?: number;
-}
-
-/**
- * Find the grouping markers of the condition text.
- *
- * A marker cuts the condition into children. "either X or Y" is a marker
- * whose *split point* is the "or", so it is handled specially below.
- */
-function findGroupMarkers(condition: string): Marker[] {
-  const markers: Marker[] = [];
-
-  const patterns: { pattern: RegExp; joiner: 'and' | 'or' }[] = [
-    { pattern: /\bboth\b/gi, joiner: 'and' },
-    { pattern: /\ball of these\s*:?/gi, joiner: 'and' },
-    { pattern: /\bany one of these\s*:?/gi, joiner: 'or' },
-    { pattern: /\bwhen\s+\w+\s+things?\s+come\s+together\s*:?/gi, joiner: 'and' },
-  ];
-
-  for (const { pattern, joiner } of patterns) {
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(condition)) !== null) {
-      markers.push({ index: match.index, length: match[0].length, joiner });
-    }
-  }
-
-  // "either ... or ..." - the split point is the "or", not the "either".
-  const eitherMatch = /\beither\b/i.exec(condition);
-  if (eitherMatch) {
-    const after = condition.slice(eitherMatch.index + eitherMatch[0].length);
-    const orMatch = /\bor\b/i.exec(after);
-    if (orMatch) {
-      markers.push({
-        index: eitherMatch.index,
-        length: eitherMatch[0].length,
-        joiner: 'or',
-        splitAt: eitherMatch.index + eitherMatch[0].length + orMatch.index,
-      });
-    }
-  }
-
-  markers.sort((a, b) => a.index - b.index);
-  return markers;
-}
-
-/**
- * Split the condition text at the markers.
- */
-function splitByMarkers(condition: string, markers: Marker[]): string[] {
-  if (markers.length === 0) return [condition];
-
-  const spans: string[] = [];
-  let start = 0;
-  for (const marker of markers) {
-    const splitPoint = marker.splitAt ?? marker.index;
-    const from = Math.max(start, splitPoint);
-    const span = condition.slice(start, from);
-    if (span.trim().length > 0) spans.push(span);
-    start = marker.splitAt !== undefined ? splitPoint : marker.index + marker.length;
-  }
-  const tail = condition.slice(start);
-  if (tail.trim().length > 0) spans.push(tail);
-  return spans;
-}
-
-/**
- * Parse one leaf phrase into a condition.
- *
- * The keyword is looked up in the WHOLE phrase (the window number often sits
- * inside it, e.g. "SIM was swapped 60 minutes ago"), while the comparison
- * and the value are found separately.
- */
-function parseLeaf(phrase: string): Cond | null {
-  let text = phrase.trim();
-  let negate = false;
-
-  if (/^it\s+is\s+not\s+the\s+case\s+that\b/i.test(text)) {
-    negate = true;
-    text = text.replace(/^it\s+is\s+not\s+the\s+case\s+that\s+/i, '');
-  }
-  if (/^not\b/i.test(text)) {
-    negate = true;
-    text = text.replace(/^not\s+/i, '');
-  }
-  text = text.replace(/^(?:that\s+|the\s+)/i, '');
-  text = text.replace(/[,;]\s*$/, '');
-
-  // The keyword comes from the whole phrase. The matched span tells us which
-  // numbers belong to the fact (e.g. the "45 minutes" of a window) so they
-  // are not mistaken for the comparison value.
-  const link = resolveKeyword(text);
-  if (link === null) return null;
-  const keyword = link.keyword;
-  const factSpan = link.span;
-
-  // The comparison phrase. Prefer the most specific one.
-  let op: Op | null = null;
-  let valueText = '';
-  let comparisonIndex = -1;
-  let comparisonLength = 0;
-  const ordered = [...COMPARISON_PHRASES].sort(
-    (a, b) => b.pattern.source.length - a.pattern.source.length,
-  );
-  for (const candidate of ordered) {
-    const match = candidate.pattern.exec(text);
-    if (!match) continue;
-    op = candidate.op;
-    comparisonIndex = match.index;
-    comparisonLength = match[0].length;
-    valueText = text.slice(match.index + match[0].length);
-    break;
-  }
-
-  if (op === null) {
-    // No comparison phrase: the phrase names a fact and nothing else. Such a
-    // phrase cannot be turned into a condition - it stays missing.
-    return null;
-  }
-
-  let value: unknown;
-  if (op === 'is_missing') {
-    value = undefined;
-  } else if (op === 'in' || op === 'not_in' || op === 'contains_any') {
-    value = parseList(valueText);
-  } else {
-    value = extractComparisonValue(text, comparisonIndex, comparisonLength, factSpan);
-    if (value === null) return null;
-  }
-
-  const cond: Cond = { fact: keyword, op, value };
-  return negate ? { not: cond } : cond;
-}
-
-/**
- * A resolved keyword together with the span of the phrase that produced it.
- */
-interface KeywordLink {
-  keyword: string;
-  /** The matched span of the phrase, or null when it is unknown. */
-  span: { start: number; end: number } | null;
-}
-
-/**
- * Resolve the keyword of a phrase: the feature dictionary first, then the
- * built-in facts.
- */
-function resolveKeyword(phrase: string): KeywordLink | null {
-  let best: { keyword: string; priority: number } | null = null;
-  let bestSpan: { start: number; end: number } | null = null;
-
-  for (const entry of PHRASE_TABLE) {
-    const match = entry.pattern.exec(phrase);
-    if (!match) continue;
-    if (best && entry.priority <= best.priority) continue;
-
-    let keyword = entry.keyword;
-    if (entry.family && entry.windowGroup !== undefined) {
-      const raw = match[entry.windowGroup];
-      const window = raw === undefined ? NaN : Number.parseInt(raw, 10);
-      const candidate = keywordForWindow(entry.family, window);
-      if (!candidate) continue; // an undefined window is not a fact
-      keyword = candidate;
-    }
-    best = { keyword, priority: entry.priority };
-    bestSpan = { start: match.index, end: match.index + match[0].length };
-  }
-  if (best) return { keyword: best.keyword, span: bestSpan };
-
-  for (const entry of BUILTIN_PHRASES) {
-    const match = entry.pattern.exec(phrase);
-    if (!match) continue;
-    if (best && entry.priority <= best.priority) continue;
-    best = { keyword: entry.keyword, priority: entry.priority };
-    bestSpan = { start: match.index, end: match.index + match[0].length };
-  }
-  if (best) return { keyword: best.keyword, span: bestSpan };
-
-  return null;
-}
-
-/**
- * Extract the value of a comparison.
- *
- * The value is the number (or quoted string) adjacent to the comparison
- * phrase but OUTSIDE the span of the fact phrase - the numbers inside the
- * fact phrase belong to the fact (a window, for instance).
- */
-function extractComparisonValue(
-  text: string,
-  comparisonIndex: number,
-  comparisonLength: number,
-  factSpan: { start: number; end: number } | null,
-): unknown | null {
-  const before = text.slice(0, comparisonIndex);
-  const after = text.slice(comparisonIndex + comparisonLength);
-
-  // The value after the comparison phrase: "at least 50000".
-  const afterToken = stripTail(after);
-  if (afterToken.length > 0 && !isWindowNumber(after, afterToken)) {
-    const parsed = parseValue(afterToken);
-    if (parsed.ok) return parsed.value;
-  }
-
-  // The value before the comparison phrase: "2 or more times",
-  // "50000 Taka or more". Take the last number before the comparison that
-  // is not part of the fact phrase.
-  const beforeNumbers = numbersOutside(before, factSpan);
-  if (beforeNumbers.length > 0) {
-    const last = beforeNumbers[beforeNumbers.length - 1];
-    return Number.parseInt(last, 10);
-  }
-
-  return null;
-}
-
-/**
- * True when a token is a window number ("45 minutes") rather than the
- * comparison value.
- */
-function isWindowNumber(text: string, token: string): boolean {
-  const index = text.indexOf(token);
-  if (index === -1) return false;
-  const tail = text.slice(index + token.length, index + token.length + 12);
-  return /^\s*minutes?\b/i.test(tail);
-}
-
-/**
- * The numbers of a text that lie outside a span.
- */
-function numbersOutside(text: string, span: { start: number; end: number } | null): string[] {
-  const out: string[] = [];
-  const pattern = /-?\d+/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    if (span && match.index >= span.start && match.index < span.end) continue;
-    out.push(match[0]);
-  }
-  return out;
 }
